@@ -9,3 +9,17 @@ brainlink-replay.json
 heartbeat-treasure-data/
 .env
 .env.*
+
+# Restricted class EEG data and fitted outputs stay outside the public source.
+eeg-private/
+bci_dataset_115-1_anon/
+*.joblib
+*.npz
+
+# Local environments and participant recordings
+.brainlink-venv/
+.venv/
+venv/
+*.pkl
+*.acq
+*.joblib

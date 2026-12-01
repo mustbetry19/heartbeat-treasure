@@ -1,6 +1,8 @@
 import {Adventure,LEVELS,DIFFICULTIES,W,H} from './adventure-engine.mjs';
 import {Renderer,runeSymbols} from './adventure-renderer.mjs';
 import {SignalInput} from './signals.mjs';
+import {calibrationFromCsv} from './ecg-calibration.mjs';
+import {validateReplay} from './replay-format.mjs';
 const $=s=>document.querySelector(s),g=new Adventure(),renderer=new Renderer($('#world'));let selectedDifficulty='normal',sound=true,audio=null,last=performance.now(),lastUI=0,lastStatus='',lastMessage='',idle=0,uiSignal={eeg:true,ecg:true,label:'Focus',bpm:72};const pressed=new Set(),touch=new Set();const input=new SignalInput(()=>{if(uiSignal.eeg&&uiSignal.ecg)g.beat();});input.mode='demo';
 const timeString=t=>`${Math.floor(t/60).toString().padStart(2,'0')}:${Math.floor(t%60).toString().padStart(2,'0')}`;
 function tone(f=620,d=.1,v=.025){if(!sound)return;try{audio??=new (globalThis.AudioContext||globalThis.webkitAudioContext)();audio.resume();const o=audio.createOscillator(),a=audio.createGain();o.type='triangle';o.frequency.value=f;a.gain.setValueAtTime(v,audio.currentTime);a.gain.exponentialRampToValueAtTime(.001,audio.currentTime+d);o.connect(a);a.connect(audio.destination);o.start();o.stop(audio.currentTime+d);}catch{}}
@@ -18,7 +20,7 @@ function updateUI(){const active=g.status!=='title';$('#hud').hidden=!active;$('
  const mission=!g.activated?'靠近記憶石碑，按 E 啟動':g.unlocked?(g.escape?'帶著寶藏逃回左下方傳送門！':'前往右上方傳送門'):g.level===0?'記住石板轉折，走到對岸取得鑰匙':g.level===1?'追上移動石碑，按順序啟動符文':g.vaultState==='shuffle'?`追蹤寶箱交換位置 ${g.swapCount} / ${g.vaultSwaps}`:g.vaultState==='preview'?'盯住金色寶箱，記住它的移動':'走到你記住的寶箱旁，按 E 開啟';$('#mission').textContent=mission;
  const rp=$('#roomProgress');if(g.level===1&&g.activated){const html=g.sequence.map((r,i)=>`<span class="rune-slot ${i<g.combo?'filled':''}">${i<g.combo?runeSymbols[r]:'·'}</span>`).join('');if(rp.innerHTML!==html)rp.innerHTML=html;}else rp.textContent=g.key?'⚿ 鑰匙到手':`區域 ${g.level+1} / 3`;
  $('#nearPrompt').hidden=!g.near||g.observing>0||g.paused||g.status!=='playing';$('#nearPrompt').textContent=g.near||'';$('#toast').hidden=g.messageTime<=0||g.paused||g.status!=='playing';$('#toast').textContent=g.message;
- const source=input.mode==='replay'?'實驗三回放':input.mode==='live'?'實機訊號':'模擬試玩';$('#sourceTag').textContent=source;$('#signalText').textContent=(!uiSignal.eeg||!uiSignal.ecg)?'訊號未就緒 · 點此檢查':input.mode==='live'?`實機 EEG ${uiSignal.label} · ECG ${uiSignal.bpm||'—'} BPM`:input.mode==='replay'?`EEG 既有結果回放 · ECG ${input.hybrid?'實機':'模擬'} · ${uiSignal.bpm||'—'} BPM`:`模擬 EEG · ECG ${input.hybrid?'實機':'模擬'} ${uiSignal.bpm||'—'} BPM`;$('#connectionStatus').textContent=input.connection;
+ const source=input.mode==='replay'?(input.replaySelection==='sequential'?'全班 EEG 模型回放':'實驗三回放'):input.mode==='live'?(input.eegSourceKind==='recorded_replay'?'EEG 訊號回放':input.eegSourceKind==='brainlink_live'?'BrainLink 即時 EEG':'外部 EEG 分類'):'模擬試玩';$('#sourceTag').textContent=source;$('#signalText').textContent=(!uiSignal.eeg||!uiSignal.ecg)?'訊號未就緒 · 點此檢查':input.mode==='live'?`${input.eegSourceKind==='recorded_replay'?'回放':'外部'} EEG ${uiSignal.label} · ECG ${uiSignal.bpm||'—'} BPM`:input.mode==='replay'?`EEG 回放 ${uiSignal.label==='Unknown'?'未確定':uiSignal.label} · ECG ${input.hybrid?'實機':'模擬'} · ${uiSignal.bpm||'—'} BPM`:`模擬 EEG · ECG ${input.hybrid?'實機':'模擬'} ${uiSignal.bpm||'—'} BPM`;$('#connectionStatus').textContent=input.connection;updateDiagnostics();
  if(lastStatus!==`${g.status}:${g.paused}:${g.pauseReason}`)renderOverlay();else if(g.paused){const b=$('#overlay [data-action="resume"]');if(b)b.disabled=!uiSignal.eeg||!uiSignal.ecg;}
  if(g.message!==lastMessage){if(g.message.startsWith('拿到')||g.message.startsWith('石門'))chime();lastMessage=g.message;}}
 function openDialog(id){g.pause();clearKeys();renderOverlay();$(id).showModal();}
@@ -29,10 +31,44 @@ for(const b of document.querySelectorAll('[data-move]')){b.addEventListener('poi
 window.addEventListener('blur',()=>{clearKeys();g.pause();renderOverlay();});document.addEventListener('visibilitychange',()=>{if(document.hidden){clearKeys();g.pause();renderOverlay();}});
 $('#helpBtn').onclick=()=>openDialog('#helpDialog');$('#settingsBtn').onclick=()=>openDialog('#settingsDialog');$('#signalBtn').onclick=()=>openDialog('#settingsDialog');$('#pauseBtn').onclick=()=>action(g.paused?'resume':'pause');$('#logo').onclick=e=>{e.preventDefault();if(g.status==='playing')action('pause');else action('title');};$('#soundBtn').onclick=()=>{sound=!sound;$('#soundBtn').textContent=sound?'♪':'♫';$('#soundBtn').setAttribute('aria-label',sound?'關閉音效':'開啟音效');if(sound)tone();};
 function syncSettings(){$('#modeSelect').value=input.mode;$('#demoOptions').hidden=input.mode==='live';$('#liveOptions').hidden=input.mode!=='live';}
-$('#modeSelect').onchange=e=>{const mode=e.target.value;if(mode==='replay'&&!input.replay.length){input.connection='請先選擇本機 brainlink-replay.json，再切換資料回放。';e.target.value=input.mode;return;}input.setMode(mode);input.connection=mode==='live'?'等待實機訊號；連接 BLE／USB ECG，及既有 EEG 橋接程式。':mode==='replay'?'實驗三既有 SVM 結果回放；依活動情境選取錄製片段，非即時推論。':'模擬訊號已就緒。';syncSettings();};
-$('#replayFile').onchange=async e=>{try{const file=e.target.files[0];if(!file)return;if(file.size>5000000)throw Error('檔案超過 5 MB');const d=JSON.parse(await file.text());if(!Array.isArray(d.records)||!d.records.length||d.records.length>1000||!d.records.every(r=>['Focus','Relax','Stroop'].includes(r.label)&&['Focus','Relax','Stroop'].includes(r.task)&&typeof r.quality==='boolean'&&Number.isFinite(r.seconds)&&r.seconds>0&&r.seconds<=60&&Array.isArray(r.trace)&&r.trace.length>0&&r.trace.length<20001&&r.trace.every(Number.isFinite))||!['Focus','Relax','Stroop'].every(task=>d.records.some(r=>r.task===task)))throw Error('格式不符，請使用隨專案提供的完整回放 JSON');input.setMode('replay');input.replay=d.records.map((r,i)=>({...r,id:'BL-'+(i+1)}));input.connection=`已在瀏覽器讀取 ${d.records.length} 筆既有分類，不會上傳。`;syncSettings();}catch(err){input.connection=err.message;}};
-$('#bpmRange').oninput=e=>{input.bpm=+e.target.value;$('#bpmOutput').textContent=input.bpm+' BPM';};$('#labelSelect').onchange=e=>input.demoLabel=e.target.value;
-async function connect(fn){try{await fn();}catch(e){input.connection=e.message;}}
-$('#bleBtn').onclick=()=>connect(()=>input.connectBle());$('#serialBtn').onclick=()=>connect(()=>input.connectSerial());$('#wsBtn').onclick=()=>connect(()=>input.connectWs($('#wsUrl').value));$('#disconnectBtn').onclick=()=>{input.disconnect();input.connection=input.mode==='live'?'設備已中斷，請重新連接。':'設備已中斷，使用模擬心跳。';};
-try{const r=await fetch('./brainlink-replay.json');if(r.ok){const data=await r.json();input.replay=data.records;input.mode='replay';input.connection='本機實驗三既有結果已載入；心跳目前模擬。';}}catch{}syncSettings();renderOverlay();updateUI();
-function frame(now){const dt=Math.min(.04,(now-last)/1000);last=now;const m=movement();idle=m.x||m.y?0:idle+dt;uiSignal=input.state(idle>2?'recover':'playing',g.active()?dt:0);const prev=g.status;g.tick(dt,m,uiSignal);if(prev==='playing'&&g.status!==prev){chime();clearKeys();renderOverlay();}if(!g.paused)renderer.draw(g,dt);else if(!g.pauseDrawn){renderer.draw(g,0);g.pauseDrawn=true;}if(!g.paused)g.pauseDrawn=false;if(now-lastUI>70){updateUI();lastUI=now;}requestAnimationFrame(frame);}requestAnimationFrame(frame);
+$('#modeSelect').onchange=e=>{const mode=e.target.value;if(mode==='replay'&&!input.replay.length){input.connection='請先選擇本機 brainlink-replay.json，再切換資料回放。';e.target.value=input.mode;return;}input.setMode(mode);input.connection=mode==='live'?'等待實機訊號；連接 BLE／USB ECG，及既有 EEG 橋接程式。':mode==='replay'?(input.replaySelection==='sequential'?'全班 EEG 模型回放；依時間播放預測，非玩家即時腦波。':'實驗三既有 SVM 結果回放；依活動情境選取錄製片段，非即時推論。'):'模擬訊號已就緒。';syncSettings();};
+function loadReplay(d){
+ validateReplay(d);input.setMode('replay');input.replay=d.records.map((r,i)=>({...r,id:'BL-'+(i+1)}));input.replaySelection=d.selection||'scenario';input.replayCursor=0;input.mappingConfirmed=d.mapping_confirmed!==false;
+ input.connection=input.replaySelection==='sequential'?('已載入 '+d.records.length+' 段模型分類回放；依時間輸出，不隨遊戲情境挑選。'+(input.mappingConfirmed?'':'任務名稱待確認，任務編號不給專注／放鬆加成。')):('已在瀏覽器讀取 '+d.records.length+' 筆既有分類，不會上傳。');syncSettings();
+}
+$('#replayFile').onchange=async e=>{try{const file=e.target.files[0];if(!file)return;if(file.size>5000000)throw Error('檔案超過 5 MB');loadReplay(JSON.parse(await file.text()));}catch(err){input.connection=err.message;}};
+
+$('#bpmRange').oninput=e=>{input.demoBpm=+e.target.value;$('#bpmOutput').textContent=input.demoBpm+' BPM';};$('#labelSelect').onchange=e=>input.demoLabel=e.target.value;
+async function connect(fn){const buttons=document.querySelectorAll('.connection-buttons button');for(const b of buttons)b.disabled=true;try{await fn();}catch(e){input.connection=e.message;}finally{for(const b of buttons)b.disabled=false;updateDiagnostics();}}
+$('#bleBtn').onclick=()=>connect(()=>input.connectBle());$('#serialBtn').onclick=()=>connect(()=>input.connectSerial());$('#wsBtn').onclick=()=>connect(()=>input.connectWs($('#wsUrl').value));$('#disconnectBtn').onclick=()=>input.disconnect();
+try{const r=await fetch('./brainlink-replay.json');if(r.ok){loadReplay(await r.json());}}catch{}syncSettings();renderOverlay();updateUI();
+function frame(now){const dt=Math.min(.04,(now-last)/1000);last=now;const m=movement();idle=m.x||m.y?0:idle+dt;uiSignal=input.state(idle>2?'recover':'playing',input.mode==='replay'&&input.replaySelection==='sequential'?dt:g.active()?dt:0);const prev=g.status;g.tick(dt,m,uiSignal);if(prev==='playing'&&g.status!==prev){chime();clearKeys();renderOverlay();}if(!g.paused)renderer.draw(g,dt);else if(!g.pauseDrawn){renderer.draw(g,0);g.pauseDrawn=true;}if(!g.paused)g.pauseDrawn=false;if(now-lastUI>70){updateUI();lastUI=now;}requestAnimationFrame(frame);}requestAnimationFrame(frame);
+
+function updateDiagnostics(){
+ $('#simulateEcgBtn').hidden=input.mode==='live'||!input.physicalEcg;
+ if(!$('#settingsDialog').open)return;
+ const d=input.diagnostics(),capture=input.capture,source={serial:'USB',ble:'BLE'}[input.ecgSource];
+ $('#ecgCalibration').textContent='0 mV 基準：'+(input.calibration.filename||'本機 CSV')+' · 有效波幅門檻 '+input.ecg.minimumSpan+' ADC counts。';
+ $('#ecgDiagnostics').textContent=!input.physicalEcg?'目前未選用 USB／BLE 心電。':!d.count?source+'：等待 *Q數值* 封包。':source+' · '+d.count+' 筆 · 最新 '+d.last+' · 近 200 筆範圍 '+d.min+'–'+d.max+' · 接收平均 '+d.rate.toFixed(1)+' 筆／秒 · '+(d.age>=3000?'資料已逾時':d.quality?'訊號檢查通過 · ECG '+(input.ecg.bpm||'—')+' BPM':({'warmup':'暖機中','low_span':'低於有效波幅門檻','excess_span':'波幅過大','clipping':'訊號碰到量測上下限','rapid_changes':'訊號跳動過快，請檢查訊號與接地'}[d.qualityReason]||'訊號未就緒')+' · ECG 0 BPM');
+ $('#recordEcgBtn').textContent=capture.recording?'停止紀錄':capture.rows.length?'重新紀錄（覆寫）':'開始紀錄';
+ $('#recordEcgBtn').disabled=!capture.recording&&(!input.physicalEcg||d.age>=3000);
+ $('#downloadEcgBtn').disabled=!capture.rows.length;
+ $('#invertEcg').checked=input.inverted;
+ if(capture.rows.length||capture.recording)$('#captureStatus').textContent=(capture.recording?'紀錄中':capture.full?'已達 60,000 筆上限，請下載':'已停止')+' · '+capture.rows.length+' 筆。CSV 保留原始 ADC、批次抵達時間與偵測結果；名目 100 Hz 時間不是裝置時間。下載後可交給分析者檢查。';
+ const c=$('#ecgScope'),ctx=c.getContext('2d'),w=c.width,h=c.height;
+ ctx.fillStyle='#101b28';ctx.fillRect(0,0,w,h);ctx.strokeStyle='#314253';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(0,h/2);ctx.lineTo(w,h/2);ctx.stroke();
+ ctx.fillStyle='#b4c8d6';ctx.font='11px sans-serif';ctx.fillText('1023',4,12);ctx.fillText('0',4,h-4);
+ ctx.strokeStyle=d.age<3000?'#75e5b7':'#83909c';ctx.lineWidth=2;ctx.beginPath();input.rawTrace.forEach((v,i)=>{const x=34+i/199*(w-38),y=4+(1023-v)/1023*(h-8);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();
+}
+$('#simulateEcgBtn').onclick=()=>input.useSimulatedEcg();
+$('#invertEcg').onchange=e=>input.setInverted(e.target.checked);
+$('#recordEcgBtn').onclick=()=>{if(input.capture.recording)input.capture.stop();else input.capture.start(input.ecgSource);updateDiagnostics();};
+$('#downloadEcgBtn').onclick=()=>{input.capture.stop();if(!input.capture.rows.length)return;const blob=new Blob([input.capture.csv()],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ecg-lab-'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);updateDiagnostics();};
+
+$('#ecgBaselineFile').onchange=async e=>{
+ try{
+  const file=e.target.files[0];if(!file)return;if(file.size>5000000)throw Error('基準 CSV 超過 5 MB');
+  const profile=calibrationFromCsv(await file.text());input.setCalibration({...profile,filename:file.name});
+  input.connection='已套用本機 0 mV 基準；恢復測試訊號後等待重新暖機。';updateDiagnostics();
+ }catch(err){input.connection=err.message;}
+};
